@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,12 +25,11 @@ import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.buildDatabase
-import com.thelightphone.sdk.rememberKeyboardOptions
+import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextField
-import com.thelightphone.sdk.ui.LightTextInputEditor
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
@@ -50,9 +47,6 @@ import kotlinx.coroutines.launch
 class HomeScreenViewModel(
     private val repository: DictionaryRepository,
 ) : LightViewModel<Unit>() {
-
-    private val _isSearching = MutableStateFlow(false)
-    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
     private val _recentSearches = MutableStateFlow<List<RecentSearchEntity>>(emptyList())
     val recentSearches: StateFlow<List<RecentSearchEntity>> = _recentSearches.asStateFlow()
@@ -77,14 +71,6 @@ class HomeScreenViewModel(
                 _bookmarkCount.value = count
             }
         }
-    }
-
-    fun startSearch() {
-        _isSearching.value = true
-    }
-
-    fun stopSearch() {
-        _isSearching.value = false
     }
 
     fun clearRecentSearches() {
@@ -167,12 +153,8 @@ class HomeScreen(
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
-        val isSearching by viewModel.isSearching.collectAsState()
         val recentSearches by viewModel.recentSearches.collectAsState()
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
-
-        val searchFieldState = rememberTextFieldState("")
-        val keyboardOptionsFlow = rememberKeyboardOptions()
 
         LightTheme(colors = themeColors) {
             Box(
@@ -180,60 +162,50 @@ class HomeScreen(
                     .fillMaxSize()
                     .background(LightThemeTokens.colors.background)
             ) {
-                if (isSearching) {
-                    LightTextInputEditor(
-                        title = "Search Word",
-                        state = searchFieldState,
-                        keyboardOptionsFlow = keyboardOptionsFlow,
-                        submitIcon = LightIcons.SEARCH,
-                        singleLine = true,
-                        onSubmit = { charSeq ->
-                            val query = charSeq.toString().trim()
-                            if (query.isNotBlank()) {
-                                viewModel.stopSearch()
-                                searchFieldState.clearText()
-                                navigateTo(screenFactory = { act ->
-                                    WordDetailScreen(act, query, repository)
-                                })
-                            }
-                        },
-                        onBack = {
-                            viewModel.stopSearch()
-                        },
-                        modifier = Modifier.fillMaxSize()
+                Column(modifier = Modifier.fillMaxSize()) {
+                    LightTopBar(
+                        center = LightTopBarCenter.Text("Dictionary"),
+                        modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp())
                     )
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        LightTopBar(
-                            center = LightTopBarCenter.Text("Dictionary"),
-                            modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp())
-                        )
 
-                        LightScrollView(
+                    LightScrollView(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(start = 1.5f.gridUnitsAsDp())
+                    ) {
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Search bar launcher
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
                                 .fillMaxWidth()
-                                .padding(start = 1.5f.gridUnitsAsDp())
+                                .padding(end = 1.5f.gridUnitsAsDp())
                         ) {
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            // Search bar launcher
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 1.5f.gridUnitsAsDp())
-                            ) {
-                                LightTextField(
-                                    label = "",
-                                    value = "",
-                                    placeholder = "Search a word...",
-                                    onClick = {
-                                        searchFieldState.clearText()
-                                        viewModel.startSearch()
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                            LightTextField(
+                                label = "",
+                                value = "",
+                                placeholder = "Search a word...",
+                                onClick = {
+                                    editText(
+                                        title = "Search Word",
+                                        text = "",
+                                        singleLine = true,
+                                        submitIcon = LightIcons.SEARCH,
+                                    ) { result ->
+                                        if (result is LightTextEditResult.Submitted) {
+                                            val query = result.text.trim()
+                                            if (query.isNotBlank()) {
+                                                navigateTo(screenFactory = { act ->
+                                                    WordDetailScreen(act, query, repository)
+                                                })
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
 
                             Spacer(modifier = Modifier.height(16.dp))
 
@@ -330,7 +302,6 @@ class HomeScreen(
                                             text = "→",
                                             variant = LightTextVariant.Detail
                                         )
-                                    }
                                 }
                             }
                         }
