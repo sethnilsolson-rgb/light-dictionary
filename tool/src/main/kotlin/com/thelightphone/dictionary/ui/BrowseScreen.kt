@@ -48,7 +48,8 @@ class BrowseViewModel(
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
         viewModelScope.launch {
-            _words.value = repository.getAllKnownWordsAlphabetical()
+            _words.value = runCatching { repository.getAllKnownWordsAlphabetical() }
+                .getOrDefault(emptyList())
         }
     }
 }

@@ -34,9 +34,11 @@ import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 class BookmarksViewModel(
@@ -46,18 +48,23 @@ class BookmarksViewModel(
     private val _bookmarks = MutableStateFlow<List<BookmarkWordEntity>>(emptyList())
     val bookmarks: StateFlow<List<BookmarkWordEntity>> = _bookmarks.asStateFlow()
 
+    private var bookmarksJob: Job? = null
+
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
-        viewModelScope.launch {
-            repository.bookmarks.collect { list ->
-                _bookmarks.value = list
-            }
+        bookmarksJob?.cancel()
+        bookmarksJob = viewModelScope.launch {
+            repository.bookmarks
+                .catch { emit(emptyList()) }
+                .collect { list ->
+                    _bookmarks.value = list
+                }
         }
     }
 
     fun removeBookmark(bookmark: BookmarkWordEntity) {
         viewModelScope.launch {
-            repository.deleteBookmark(bookmark)
+            runCatching { repository.deleteBookmark(bookmark) }
         }
     }
 }

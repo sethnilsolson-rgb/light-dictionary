@@ -40,7 +40,7 @@ fun Modifier.horizontalWordSwipe(
     onPrevWord: (() -> Unit)?,
     onNextWord: (() -> Unit)?,
     onBack: () -> Unit,
-): Modifier = pointerInput(Unit) {
+): Modifier = pointerInput(onPrevWord, onNextWord, onBack) {
     var startX = 0f
     var horizontalDragAccumulator = 0f
 

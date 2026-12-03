@@ -42,6 +42,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 class HomeScreenViewModel(
@@ -61,27 +62,31 @@ class HomeScreenViewModel(
         super.onScreenShow(screen)
         recentJob?.cancel()
         recentJob = viewModelScope.launch {
-            repository.recentSearches.collect { list ->
-                _recentSearches.value = list
-            }
+            repository.recentSearches
+                .catch { emit(emptyList()) }
+                .collect { list ->
+                    _recentSearches.value = list
+                }
         }
         bookmarkJob?.cancel()
         bookmarkJob = viewModelScope.launch {
-            repository.bookmarkCount.collect { count ->
-                _bookmarkCount.value = count
-            }
+            repository.bookmarkCount
+                .catch { emit(0) }
+                .collect { count ->
+                    _bookmarkCount.value = count
+                }
         }
     }
 
     fun clearRecentSearches() {
         viewModelScope.launch {
-            repository.clearRecentSearches()
+            runCatching { repository.clearRecentSearches() }
         }
     }
 
     fun deleteRecentSearch(word: String) {
         viewModelScope.launch {
-            repository.deleteRecentSearch(word)
+            runCatching { repository.deleteRecentSearch(word) }
         }
     }
 }
@@ -113,8 +118,8 @@ class HomeScreen(
                                 while (true) {
                                     val stream = current
                                     if (stream != null && stream.available() > 0) return stream
+                                    current = null
                                     if (partIndex >= parts.size) {
-                                        current = null
                                         return null
                                     }
                                     current = java.io.ByteArrayInputStream(
@@ -140,7 +145,7 @@ class HomeScreen(
                         }
                     )
                 }
-                fallbackToDestructiveMigration()
+                fallbackToDestructiveMigration(true)
             }
         }
     }

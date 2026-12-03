@@ -30,41 +30,45 @@ class DictionaryRepository(
         database.dictionaryDao().isWordBookmarked(word.trim().lowercase())
 
     suspend fun toggleBookmark(entry: WordEntry) {
-        val w = entry.word.trim().lowercase()
-        val isBookmarked = database.dictionaryDao().isWordBookmarkedSync(w)
-        if (isBookmarked) {
-            database.dictionaryDao().deleteBookmarkByWord(w)
-        } else {
-            val preview = entry.meanings.firstOrNull()?.definitions?.firstOrNull()?.definition ?: ""
-            val partOfSpeech = entry.meanings.firstOrNull()?.partOfSpeech ?: ""
-            database.dictionaryDao().insertBookmark(
-                BookmarkWordEntity(
-                    word = w,
-                    snippet = preview,
-                    partOfSpeech = partOfSpeech,
+        runCatching {
+            val w = entry.word.trim().lowercase()
+            val isBookmarked = database.dictionaryDao().isWordBookmarkedSync(w)
+            if (isBookmarked) {
+                database.dictionaryDao().deleteBookmarkByWord(w)
+            } else {
+                val preview = entry.meanings.firstOrNull()?.definitions?.firstOrNull()?.definition ?: ""
+                val partOfSpeech = entry.meanings.firstOrNull()?.partOfSpeech ?: ""
+                database.dictionaryDao().insertBookmark(
+                    BookmarkWordEntity(
+                        word = w,
+                        snippet = preview,
+                        partOfSpeech = partOfSpeech,
+                    )
                 )
-            )
+            }
         }
     }
 
     suspend fun deleteBookmark(bookmark: BookmarkWordEntity) {
-        database.dictionaryDao().deleteBookmark(bookmark)
+        runCatching { database.dictionaryDao().deleteBookmark(bookmark) }
     }
 
     suspend fun recordRecentSearch(word: String) {
         if (word.isBlank()) return
-        database.dictionaryDao().insertRecentSearch(
-            RecentSearchEntity(word = word.trim().lowercase())
-        )
+        runCatching {
+            database.dictionaryDao().insertRecentSearch(
+                RecentSearchEntity(word = word.trim().lowercase())
+            )
+        }
     }
 
     suspend fun deleteRecentSearch(word: String) {
         if (word.isBlank()) return
-        database.dictionaryDao().deleteRecentSearch(word.trim().lowercase())
+        runCatching { database.dictionaryDao().deleteRecentSearch(word.trim().lowercase()) }
     }
 
     suspend fun clearRecentSearches() {
-        database.dictionaryDao().clearRecentSearches()
+        runCatching { database.dictionaryDao().clearRecentSearches() }
     }
 
     /**
@@ -243,16 +247,16 @@ class DictionaryRepository(
 
         // 3. Query candidate prefixes across offline_words and scrabble_words
         for (p in prefixes) {
-            candidates.addAll(dao.getCandidateWords("$p%", minLen, maxLen))
-            candidates.addAll(dao.getScrabbleCandidateWords("$p%", minLen, maxLen))
+            runCatching { candidates.addAll(dao.getCandidateWords("$p%", minLen, maxLen)) }
+            runCatching { candidates.addAll(dao.getScrabbleCandidateWords("$p%", minLen, maxLen)) }
         }
 
         // 4. Query candidate suffixes across offline_words and scrabble_words (e.g. "...ill")
         for (base in listOf(collapsed, single, q)) {
             if (base.length >= 4) {
                 val suf = base.takeLast(3)
-                candidates.addAll(dao.getCandidateWordsBySuffix("%$suf", minLen, maxLen))
-                candidates.addAll(dao.getScrabbleWordsBySuffix("%$suf", minLen, maxLen))
+                runCatching { candidates.addAll(dao.getCandidateWordsBySuffix("%$suf", minLen, maxLen)) }
+                runCatching { candidates.addAll(dao.getScrabbleWordsBySuffix("%$suf", minLen, maxLen)) }
             }
         }
 
@@ -283,7 +287,7 @@ class DictionaryRepository(
 
         // Fallback for extreme typos (distance <= 4, plus same-first-letter candidates)
         if (q.first().isLetter()) {
-            candidates.addAll(dao.getCandidateWords("${q.first()}%", minLen, maxLen))
+            runCatching { candidates.addAll(dao.getCandidateWords("${q.first()}%", minLen, maxLen)) }
         }
         val fallbackScored = candidates
             .map { w ->
@@ -320,7 +324,7 @@ class DictionaryRepository(
 
         val dao = database.dictionaryDao()
         val candidates = mutableSetOf<String>()
-        candidates.addAll(dao.getWordsStartingWith("$q%", 50))
+        runCatching { candidates.addAll(dao.getWordsStartingWith("$q%", 50)) }
 
         val minLen = (q.length - 2).coerceAtLeast(2)
         val maxLen = q.length + 4
@@ -330,8 +334,8 @@ class DictionaryRepository(
         prefixes.add(q.substring(0, 2))
 
         for (p in prefixes) {
-            candidates.addAll(dao.getCandidateWords("$p%", minLen, maxLen))
-            candidates.addAll(dao.getScrabbleCandidateWords("$p%", minLen, maxLen))
+            runCatching { candidates.addAll(dao.getCandidateWords("$p%", minLen, maxLen)) }
+            runCatching { candidates.addAll(dao.getScrabbleCandidateWords("$p%", minLen, maxLen)) }
         }
 
         candidates.remove(q)
@@ -353,9 +357,9 @@ class DictionaryRepository(
         if (q.isBlank()) return@withContext emptyList()
 
         val builtInMatches = BuiltInDictionary.search(q)
-        val cachedWords = database.dictionaryDao().getAllCachedWords()
+        val cachedWords = runCatching { database.dictionaryDao().getAllCachedWords() }.getOrDefault(emptyList())
         val cachedMatches = cachedWords.filter { it.contains(q) }
-        val offlineMatches = database.dictionaryDao().searchOfflineWords("$q%", 25)
+        val offlineMatches = runCatching { database.dictionaryDao().searchOfflineWords("$q%", 25) }.getOrDefault(emptyList())
 
         (builtInMatches + cachedMatches + offlineMatches).distinct().sortedWith(
             compareBy<String> { !it.startsWith(q) }
@@ -366,7 +370,7 @@ class DictionaryRepository(
 
     suspend fun getAllKnownWordsAlphabetical(): List<String> = withContext(Dispatchers.IO) {
         val builtIn = BuiltInDictionary.getAlphabeticalIndex()
-        val cached = database.dictionaryDao().getAllCachedWords()
+        val cached = runCatching { database.dictionaryDao().getAllCachedWords() }.getOrDefault(emptyList())
         (builtIn + cached).distinct().sorted()
     }
 

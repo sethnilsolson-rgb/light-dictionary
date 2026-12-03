@@ -231,7 +231,7 @@ class WordDetailViewModel(
     fun toggleBookmark() {
         val currentEntry = _entry.value ?: return
         viewModelScope.launch {
-            repository.toggleBookmark(currentEntry)
+            runCatching { repository.toggleBookmark(currentEntry) }
         }
     }
 }
@@ -265,17 +265,6 @@ class WordDetailScreen(
         val isPopupOpen = activePopup != null
         val haptics = LocalHapticFeedback.current
 
-        val contentColor = LightThemeTokens.colors.content
-        val bookmarkPainter = rememberVectorPainter(
-            remember(isBookmarked, contentColor) {
-                if (isBookmarked) {
-                    createBookmarkFilledVector(contentColor)
-                } else {
-                    createBookmarkOutlineVector(contentColor)
-                }
-            }
-        )
-
         val prevWord = adjacentWords.first
         val nextWord = adjacentWords.second
 
@@ -288,6 +277,16 @@ class WordDetailScreen(
         }
 
         LightTheme(colors = themeColors) {
+            val contentColor = LightThemeTokens.colors.content
+            val bookmarkPainter = rememberVectorPainter(
+                remember(isBookmarked, contentColor) {
+                    if (isBookmarked) {
+                        createBookmarkFilledVector(contentColor)
+                    } else {
+                        createBookmarkOutlineVector(contentColor)
+                    }
+                }
+            )
             val swipeModifier = if (isPopupOpen) {
                 Modifier
             } else {
