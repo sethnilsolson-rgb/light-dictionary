@@ -1,8 +1,8 @@
 [tool]
 id = "com.setholson.dictionary"
 label = "Dictionary"
-versionCode = 11
-versionName = "1.0.10"
+versionCode = 12
+versionName = "1.0.11"
 permissions = ["android.permission.INTERNET"]
 capabilities = []
 # for the LightOS emulator, use the line below and build with -DlightSdk.allowAltServerPackage=true
