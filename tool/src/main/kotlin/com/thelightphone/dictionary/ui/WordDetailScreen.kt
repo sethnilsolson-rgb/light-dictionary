@@ -1,8 +1,11 @@
 package com.thelightphone.dictionary.ui
 
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,16 +23,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -242,6 +250,23 @@ class WordDetailScreen(
     private val repository: DictionaryRepository,
 ) : LightScreen<Unit, WordDetailViewModel>(sealedActivity) {
 
+    private val wheelBridge = WheelHardwareBridge()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyDown(keyCode, event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyMultiple(keyCode, repeatCount)) return true
+        return super.onKeyMultiple(keyCode, repeatCount, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyUp(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
     override val viewModelClass: Class<WordDetailViewModel>
         get() = WordDetailViewModel::class.java
 
@@ -264,12 +289,187 @@ class WordDetailScreen(
         val activePopup = popupStack.lastOrNull()
         val isPopupOpen = activePopup != null
         val haptics = LocalHapticFeedback.current
+        val density = LocalDensity.current
+        val scope = rememberCoroutineScope()
 
         val prevWord = adjacentWords.first
         val nextWord = adjacentWords.second
 
         // Reset origin dropdown cleanly whenever switching to a new word
         var originExpanded by remember(currentWord) { mutableStateOf(false) }
+
+        val defScrollState = rememberScrollState()
+        val smoothEngine = remember { SmoothWheelScrollEngine() }
+        var glideJob by remember { mutableStateOf<Job?>(null) }
+
+        var wheelReaderActive by remember { mutableStateOf(false) }
+        var wheelMenuOpen by remember { mutableStateOf(false) }
+        var wheelInSimilar by remember { mutableStateOf(false) }
+        var wheelIndex by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(currentWord) {
+            glideJob?.cancel()
+            glideJob = null
+            smoothEngine.reset()
+            defScrollState.scrollTo(0)
+        }
+
+        LaunchedEffect(wheelReaderActive, wheelMenuOpen) {
+            wheelBridge.captureTurns = wheelReaderActive || wheelMenuOpen
+        }
+
+        val actionItems = remember(prevWord, nextWord, isBookmarked, entry, similarWords) {
+            buildList {
+                if (nextWord != null) {
+                    add(WheelDialItem("next", "Next Word", nextWord, "→"))
+                }
+                if (prevWord != null) {
+                    add(WheelDialItem("prev", "Previous Word", prevWord, "←"))
+                }
+                add(
+                    WheelDialItem(
+                        "bookmark",
+                        if (isBookmarked) "Remove Bookmark" else "Save Word",
+                        if (isBookmarked) "Currently saved" else "Add to Saved Words",
+                    ),
+                )
+                if (!entry?.origin.isNullOrBlank()) {
+                    add(WheelDialItem("origin", "Toggle Word Origin", "Show or hide etymology"))
+                }
+                if (similarWords.isNotEmpty()) {
+                    add(WheelDialItem("similar", "Similar Words", "Jump to a related word", "${similarWords.size}"))
+                }
+                add(WheelDialItem("back", "Back to Dictionary", "Return to previous screen"))
+            }
+        }
+
+        val similarItems = remember(similarWords) {
+            similarWords.mapIndexed { idx, w ->
+                WheelDialItem(id = "sim_$idx", title = w, trailing = "→")
+            }
+        }
+
+        val activeMenuItems = if (wheelInSimilar) similarItems else actionItems
+
+        fun pulseSmoothScroll(direction: Int) {
+            val maxPx = defScrollState.maxValue.toFloat()
+            if (maxPx <= 0f) return
+            val baseStepPx = with(density) { 16.dp.toPx() }
+            val needsGlide = smoothEngine.onPulse(
+                direction = direction,
+                nowMs = SystemClock.uptimeMillis(),
+                actualScrollPx = defScrollState.value.toFloat(),
+                maxScrollPx = maxPx,
+                baseStepPx = baseStepPx,
+                isGliding = glideJob?.isActive == true,
+            )
+            if (needsGlide && glideJob?.isActive != true) {
+                glideJob = scope.launch {
+                    var lastNanos = withFrameNanos { it }
+                    while (!smoothEngine.isSettled) {
+                        val nowNanos = withFrameNanos { it }
+                        val dtSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                        lastNanos = nowNanos
+                        val delta = smoothEngine.stepFrame(dtSec, defScrollState.maxValue.toFloat())
+                        if (delta != 0f) {
+                            defScrollState.scrollBy(delta)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun activateMenuItem(item: WheelDialItem) {
+            if (wheelInSimilar) {
+                val idx = item.id.removePrefix("sim_").toIntOrNull()
+                val target = idx?.let { similarWords.getOrNull(it) } ?: return
+                wheelInSimilar = false
+                wheelMenuOpen = false
+                viewModel.loadWord(target)
+            } else {
+                when (item.id) {
+                    "next" -> {
+                        wheelMenuOpen = false
+                        nextWord?.let { viewModel.loadWord(it) }
+                    }
+                    "prev" -> {
+                        wheelMenuOpen = false
+                        prevWord?.let { viewModel.loadWord(it) }
+                    }
+                    "bookmark" -> {
+                        viewModel.toggleBookmark()
+                        wheelMenuOpen = false
+                    }
+                    "origin" -> {
+                        originExpanded = !originExpanded
+                        wheelMenuOpen = false
+                    }
+                    "similar" -> {
+                        wheelInSimilar = true
+                        wheelIndex = 0
+                    }
+                    "back" -> {
+                        wheelMenuOpen = false
+                        wheelReaderActive = false
+                        goBack()
+                    }
+                }
+            }
+        }
+
+        WheelGestureEffect(
+            bridge = wheelBridge,
+            onTurnUp = {
+                if (wheelMenuOpen) {
+                    if (activeMenuItems.isNotEmpty()) {
+                        wheelIndex = (wheelIndex - 1).coerceAtLeast(0)
+                    }
+                } else if (wheelReaderActive) {
+                    pulseSmoothScroll(-1)
+                }
+            },
+            onTurnDown = {
+                if (wheelMenuOpen) {
+                    if (activeMenuItems.isNotEmpty()) {
+                        wheelIndex = (wheelIndex + 1).coerceAtMost(activeMenuItems.lastIndex)
+                    }
+                } else if (wheelReaderActive) {
+                    pulseSmoothScroll(+1)
+                }
+            },
+            onSingleClick = {
+                if (wheelMenuOpen) {
+                    if (activeMenuItems.isNotEmpty()) {
+                        activateMenuItem(activeMenuItems[wheelIndex.coerceIn(0, activeMenuItems.lastIndex)])
+                    }
+                } else if (wheelReaderActive) {
+                    wheelInSimilar = false
+                    wheelIndex = 0
+                    wheelMenuOpen = true
+                }
+            },
+            onDoubleClick = {
+                when {
+                    wheelInSimilar -> {
+                        wheelInSimilar = false
+                        wheelIndex = 0
+                    }
+                    wheelMenuOpen -> wheelMenuOpen = false
+                    wheelReaderActive -> goBack()
+                }
+            },
+            onTripleClick = {
+                if (wheelReaderActive || wheelMenuOpen) {
+                    wheelReaderActive = false
+                    wheelMenuOpen = false
+                    wheelInSimilar = false
+                } else {
+                    wheelReaderActive = true
+                    wheelMenuOpen = false
+                    wheelInSimilar = false
+                }
+            },
+        )
 
         val onHoldWord: (String, Int) -> Unit = { sourceText, offset ->
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -389,10 +589,11 @@ class WordDetailScreen(
                     } else {
                         val wordEntry = entry!!
 
-                        LightScrollView(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .verticalScroll(defScrollState)
                                 .padding(start = 1.5f.gridUnitsAsDp())
                         ) {
                             Spacer(modifier = Modifier.height(8.dp))
@@ -659,6 +860,39 @@ class WordDetailScreen(
                                 }
                             }
                         }
+
+                        if (wheelReaderActive && !wheelMenuOpen) {
+                            HorizontalDivider(
+                                color = LightThemeTokens.colors.content.copy(alpha = 0.2f),
+                                thickness = 1.dp,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 1.25f.gridUnitsAsDp(), vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "WHEEL · Turn: Scroll · Click: Actions · 2×: Back",
+                                    style = LightThemeTokens.typography.detail.copy(
+                                        fontSize = 14f.designVerticalPxToSp(),
+                                        color = LightThemeTokens.colors.content.copy(alpha = 0.72f),
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Exit",
+                                    style = LightThemeTokens.typography.detail.copy(
+                                        fontSize = 15f.designVerticalPxToSp(),
+                                        color = LightThemeTokens.colors.content,
+                                    ),
+                                    modifier = Modifier
+                                        .padding(start = 10.dp)
+                                        .lightClickable { wheelReaderActive = false },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -686,6 +920,29 @@ class WordDetailScreen(
                                 .pointerInput(Unit) { detectTapGestures {} },
                         )
                     }
+                }
+
+                if (wheelMenuOpen) {
+                    WheelModeScaffold(
+                        title = if (wheelInSimilar) "Similar Words" else currentWord,
+                        stepHint = if (wheelInSimilar) "JUMP TO SIMILAR WORD" else "WORD ACTIONS",
+                        items = activeMenuItems,
+                        selectedIndex = wheelIndex,
+                        onSelectIndex = { wheelIndex = it },
+                        onActivate = { activateMenuItem(it) },
+                        onBack = {
+                            if (wheelInSimilar) {
+                                wheelInSimilar = false
+                                wheelIndex = 0
+                            } else {
+                                wheelMenuOpen = false
+                            }
+                        },
+                        onExit = {
+                            wheelMenuOpen = false
+                            wheelReaderActive = false
+                        },
+                    )
                 }
             }
         }

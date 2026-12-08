@@ -1,5 +1,6 @@
 package com.thelightphone.dictionary.ui
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,8 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -150,16 +156,163 @@ class HomeScreen(
         }
     }
 
+    private val wheelBridge = WheelHardwareBridge()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyDown(keyCode, event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyMultiple(keyCode, repeatCount)) return true
+        return super.onKeyMultiple(keyCode, repeatCount, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (wheelBridge.onKeyUp(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
     override val viewModelClass: Class<HomeScreenViewModel>
         get() = HomeScreenViewModel::class.java
 
     override fun createViewModel() = HomeScreenViewModel(repository)
+
+    private fun openSearchKeyboard() {
+        editText(
+            title = "Search Word",
+            text = "",
+            singleLine = true,
+            submitIcon = LightIcons.SEARCH,
+        ) { result ->
+            if (result is LightTextEditResult.Submitted) {
+                val query = result.text.trim()
+                if (query.isNotBlank()) {
+                    navigateTo(screenFactory = { act ->
+                        WordDetailScreen(act, query, repository)
+                    })
+                }
+            }
+        }
+    }
 
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val recentSearches by viewModel.recentSearches.collectAsState()
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
+
+        var wheelModeActive by remember { mutableStateOf(false) }
+        var wheelInRecents by remember { mutableStateOf(false) }
+        var wheelIndex by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(wheelModeActive) {
+            wheelBridge.captureTurns = wheelModeActive
+        }
+
+        val homeWheelItems = remember(bookmarkCount, recentSearches) {
+            buildList {
+                add(WheelDialItem("search", "Search Word…", "Look up any word"))
+                add(WheelDialItem("browse", "Browse Words (A–Z)", "Rotary alphabetical index"))
+                add(
+                    WheelDialItem(
+                        "saved",
+                        "Saved Words",
+                        if (bookmarkCount == 1) "1 bookmarked word" else "$bookmarkCount bookmarked words",
+                        "$bookmarkCount",
+                    ),
+                )
+                if (recentSearches.isNotEmpty()) {
+                    add(
+                        WheelDialItem(
+                            "recent",
+                            "Recent Lookups",
+                            "Latest: ${recentSearches.first().word}",
+                            "${recentSearches.size}",
+                        ),
+                    )
+                    add(WheelDialItem("clear_recent", "Clear Recent History", "Remove recent lookups"))
+                }
+            }
+        }
+
+        val recentWheelItems = remember(recentSearches) {
+            recentSearches.mapIndexed { idx, r ->
+                WheelDialItem(id = "rec_$idx", title = r.word, trailing = "→")
+            }
+        }
+
+        val activeItems = if (wheelInRecents) recentWheelItems else homeWheelItems
+
+        fun activateWheelItem(item: WheelDialItem) {
+            if (wheelInRecents) {
+                val idx = item.id.removePrefix("rec_").toIntOrNull()
+                val word = idx?.let { recentSearches.getOrNull(it)?.word } ?: return
+                wheelModeActive = false
+                navigateTo(screenFactory = { act -> WordDetailScreen(act, word, repository) })
+            } else {
+                when (item.id) {
+                    "search" -> {
+                        wheelModeActive = false
+                        openSearchKeyboard()
+                    }
+                    "browse" -> {
+                        wheelModeActive = false
+                        navigateTo(screenFactory = { act -> BrowseScreen(act, repository) })
+                    }
+                    "saved" -> {
+                        wheelModeActive = false
+                        navigateTo(screenFactory = { act -> BookmarksScreen(act, repository) })
+                    }
+                    "recent" -> {
+                        wheelInRecents = true
+                        wheelIndex = 0
+                    }
+                    "clear_recent" -> {
+                        viewModel.clearRecentSearches()
+                        wheelIndex = 0
+                    }
+                }
+            }
+        }
+
+        WheelGestureEffect(
+            bridge = wheelBridge,
+            onTurnUp = {
+                if (wheelModeActive && activeItems.isNotEmpty()) {
+                    wheelIndex = (wheelIndex - 1).coerceAtLeast(0)
+                }
+            },
+            onTurnDown = {
+                if (wheelModeActive && activeItems.isNotEmpty()) {
+                    wheelIndex = (wheelIndex + 1).coerceAtMost(activeItems.lastIndex)
+                }
+            },
+            onSingleClick = {
+                if (wheelModeActive && activeItems.isNotEmpty()) {
+                    activateWheelItem(activeItems[wheelIndex.coerceIn(0, activeItems.lastIndex)])
+                }
+            },
+            onDoubleClick = {
+                if (wheelModeActive) {
+                    if (wheelInRecents) {
+                        wheelInRecents = false
+                        wheelIndex = 0
+                    } else {
+                        wheelModeActive = false
+                    }
+                }
+            },
+            onTripleClick = {
+                if (wheelModeActive) {
+                    wheelModeActive = false
+                } else {
+                    wheelInRecents = false
+                    wheelIndex = 0
+                    wheelModeActive = true
+                }
+            },
+        )
 
         LightTheme(colors = themeColors) {
             Box(
@@ -311,6 +464,26 @@ class HomeScreen(
                             }
                         }
                     }
+                }
+
+                if (wheelModeActive) {
+                    WheelModeScaffold(
+                        title = if (wheelInRecents) "Recent Lookups" else "Dictionary",
+                        stepHint = if (wheelInRecents) "RECENT WORDS" else "WHEEL MODE · DICTIONARY",
+                        items = activeItems,
+                        selectedIndex = wheelIndex,
+                        onSelectIndex = { wheelIndex = it },
+                        onActivate = { activateWheelItem(it) },
+                        onBack = {
+                            if (wheelInRecents) {
+                                wheelInRecents = false
+                                wheelIndex = 0
+                            } else {
+                                wheelModeActive = false
+                            }
+                        },
+                        onExit = { wheelModeActive = false },
+                    )
                 }
             }
         }
