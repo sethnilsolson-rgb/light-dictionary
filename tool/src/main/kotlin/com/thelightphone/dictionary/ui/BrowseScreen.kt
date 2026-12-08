@@ -97,7 +97,7 @@ class BrowseScreen(
         }
         val letters = remember(groupedWords) { groupedWords.keys.sorted() }
 
-        var wheelModeActive by remember { mutableStateOf(false) }
+        val wheelModeActive by WheelModeSession.active.collectAsState()
         var pickedLetter by remember { mutableStateOf<Char?>(null) }
         var wheelIndex by remember { mutableIntStateOf(0) }
 
@@ -106,14 +106,19 @@ class BrowseScreen(
         }
 
         val letterItems = remember(letters, groupedWords) {
-            letters.map { ch ->
-                val count = groupedWords[ch]?.size ?: 0
-                WheelDialItem(
-                    id = "letter_$ch",
-                    title = ch.toString(),
-                    subtitle = "$count words",
-                    trailing = "→",
-                )
+            buildList {
+                add(WheelDialItem("back_home", "‹ Back to Dictionary", "Return to main menu"))
+                letters.forEach { ch ->
+                    val count = groupedWords[ch]?.size ?: 0
+                    add(
+                        WheelDialItem(
+                            id = "letter_$ch",
+                            title = ch.toString(),
+                            subtitle = "$count words",
+                            trailing = "→",
+                        ),
+                    )
+                }
             }
         }
 
@@ -121,8 +126,11 @@ class BrowseScreen(
             pickedLetter?.let { groupedWords[it] } ?: emptyList()
         }
         val wordItems = remember(wordsForPickedLetter) {
-            wordsForPickedLetter.mapIndexed { idx, w ->
-                WheelDialItem(id = "word_$idx", title = w, trailing = "→")
+            buildList {
+                add(WheelDialItem("back_letters", "‹ All Letters (A–Z)", "Pick another letter"))
+                wordsForPickedLetter.forEachIndexed { idx, w ->
+                    add(WheelDialItem(id = "word_$idx", title = w, trailing = "→"))
+                }
             }
         }
 
@@ -130,13 +138,22 @@ class BrowseScreen(
 
         fun activateItem(item: WheelDialItem) {
             if (pickedLetter == null) {
+                if (item.id == "back_home") {
+                    goBack()
+                    return
+                }
                 val ch = item.id.removePrefix("letter_").firstOrNull() ?: return
                 pickedLetter = ch
-                wheelIndex = 0
+                wheelIndex = 1.coerceAtMost(wordItems.lastIndex.coerceAtLeast(0))
             } else {
+                if (item.id == "back_letters") {
+                    pickedLetter = null
+                    wheelIndex = 0
+                    return
+                }
                 val idx = item.id.removePrefix("word_").toIntOrNull()
                 val word = idx?.let { wordsForPickedLetter.getOrNull(it) } ?: return
-                wheelModeActive = false
+                // Stay in Wheel Mode when opening word!
                 navigateTo(screenFactory = { act -> WordDetailScreen(act, word, repository) })
             }
         }
@@ -159,22 +176,9 @@ class BrowseScreen(
                 }
             },
             onDoubleClick = {
-                if (wheelModeActive) {
-                    if (pickedLetter != null) {
-                        pickedLetter = null
-                        wheelIndex = 0
-                    } else {
-                        wheelModeActive = false
-                    }
-                }
-            },
-            onTripleClick = {
-                if (wheelModeActive) {
-                    wheelModeActive = false
-                } else {
+                if (WheelModeSession.toggle()) {
                     pickedLetter = null
                     wheelIndex = 0
-                    wheelModeActive = true
                 }
             },
         )
@@ -253,10 +257,10 @@ class BrowseScreen(
                                 pickedLetter = null
                                 wheelIndex = 0
                             } else {
-                                wheelModeActive = false
+                                goBack()
                             }
                         },
-                        onExit = { wheelModeActive = false },
+                        onExit = { WheelModeSession.set(false) },
                     )
                 }
             }

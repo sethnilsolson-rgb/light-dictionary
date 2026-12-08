@@ -202,7 +202,7 @@ class HomeScreen(
         val recentSearches by viewModel.recentSearches.collectAsState()
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
 
-        var wheelModeActive by remember { mutableStateOf(false) }
+        val wheelModeActive by WheelModeSession.active.collectAsState()
         var wheelInRecents by remember { mutableStateOf(false) }
         var wheelIndex by remember { mutableIntStateOf(0) }
 
@@ -237,8 +237,11 @@ class HomeScreen(
         }
 
         val recentWheelItems = remember(recentSearches) {
-            recentSearches.mapIndexed { idx, r ->
-                WheelDialItem(id = "rec_$idx", title = r.word, trailing = "→")
+            buildList {
+                add(WheelDialItem("back_home", "‹ Back to Dictionary", "Return to main menu"))
+                recentSearches.forEachIndexed { idx, r ->
+                    add(WheelDialItem(id = "rec_$idx", title = r.word, trailing = "→"))
+                }
             }
         }
 
@@ -246,24 +249,20 @@ class HomeScreen(
 
         fun activateWheelItem(item: WheelDialItem) {
             if (wheelInRecents) {
+                if (item.id == "back_home") {
+                    wheelInRecents = false
+                    wheelIndex = 0
+                    return
+                }
                 val idx = item.id.removePrefix("rec_").toIntOrNull()
                 val word = idx?.let { recentSearches.getOrNull(it)?.word } ?: return
-                wheelModeActive = false
+                // Stay in Wheel Mode when opening word!
                 navigateTo(screenFactory = { act -> WordDetailScreen(act, word, repository) })
             } else {
                 when (item.id) {
-                    "search" -> {
-                        wheelModeActive = false
-                        openSearchKeyboard()
-                    }
-                    "browse" -> {
-                        wheelModeActive = false
-                        navigateTo(screenFactory = { act -> BrowseScreen(act, repository) })
-                    }
-                    "saved" -> {
-                        wheelModeActive = false
-                        navigateTo(screenFactory = { act -> BookmarksScreen(act, repository) })
-                    }
+                    "search" -> openSearchKeyboard()
+                    "browse" -> navigateTo(screenFactory = { act -> BrowseScreen(act, repository) })
+                    "saved" -> navigateTo(screenFactory = { act -> BookmarksScreen(act, repository) })
                     "recent" -> {
                         wheelInRecents = true
                         wheelIndex = 0
@@ -294,22 +293,9 @@ class HomeScreen(
                 }
             },
             onDoubleClick = {
-                if (wheelModeActive) {
-                    if (wheelInRecents) {
-                        wheelInRecents = false
-                        wheelIndex = 0
-                    } else {
-                        wheelModeActive = false
-                    }
-                }
-            },
-            onTripleClick = {
-                if (wheelModeActive) {
-                    wheelModeActive = false
-                } else {
+                if (WheelModeSession.toggle()) {
                     wheelInRecents = false
                     wheelIndex = 0
-                    wheelModeActive = true
                 }
             },
         )
@@ -469,7 +455,7 @@ class HomeScreen(
                 if (wheelModeActive) {
                     WheelModeScaffold(
                         title = if (wheelInRecents) "Recent Lookups" else "Dictionary",
-                        stepHint = if (wheelInRecents) "RECENT WORDS" else "WHEEL MODE · DICTIONARY",
+                        stepHint = if (wheelInRecents) "RECENT WORDS · 2× TO EXIT" else "WHEEL MODE · 2× TO EXIT",
                         items = activeItems,
                         selectedIndex = wheelIndex,
                         onSelectIndex = { wheelIndex = it },
@@ -479,10 +465,10 @@ class HomeScreen(
                                 wheelInRecents = false
                                 wheelIndex = 0
                             } else {
-                                wheelModeActive = false
+                                WheelModeSession.set(false)
                             }
                         },
-                        onExit = { wheelModeActive = false },
+                        onExit = { WheelModeSession.set(false) },
                     )
                 }
             }

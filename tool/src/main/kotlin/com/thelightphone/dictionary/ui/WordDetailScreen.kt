@@ -302,7 +302,7 @@ class WordDetailScreen(
         val smoothEngine = remember { SmoothWheelScrollEngine() }
         var glideJob by remember { mutableStateOf<Job?>(null) }
 
-        var wheelReaderActive by remember { mutableStateOf(false) }
+        val wheelReaderActive by WheelModeSession.active.collectAsState()
         var wheelMenuOpen by remember { mutableStateOf(false) }
         var wheelInSimilar by remember { mutableStateOf(false) }
         var wheelIndex by remember { mutableIntStateOf(0) }
@@ -320,6 +320,7 @@ class WordDetailScreen(
 
         val actionItems = remember(prevWord, nextWord, isBookmarked, entry, similarWords) {
             buildList {
+                add(WheelDialItem("resume", "Resume Scrolling", "Back to definition scroll"))
                 if (nextWord != null) {
                     add(WheelDialItem("next", "Next Word", nextWord, "→"))
                 }
@@ -339,13 +340,16 @@ class WordDetailScreen(
                 if (similarWords.isNotEmpty()) {
                     add(WheelDialItem("similar", "Similar Words", "Jump to a related word", "${similarWords.size}"))
                 }
-                add(WheelDialItem("back", "Back to Dictionary", "Return to previous screen"))
+                add(WheelDialItem("back", "‹ Back to List", "Return to previous screen"))
             }
         }
 
         val similarItems = remember(similarWords) {
-            similarWords.mapIndexed { idx, w ->
-                WheelDialItem(id = "sim_$idx", title = w, trailing = "→")
+            buildList {
+                add(WheelDialItem("back_actions", "‹ Back to Actions", "Return to word actions"))
+                similarWords.forEachIndexed { idx, w ->
+                    add(WheelDialItem(id = "sim_$idx", title = w, trailing = "→"))
+                }
             }
         }
 
@@ -381,6 +385,11 @@ class WordDetailScreen(
 
         fun activateMenuItem(item: WheelDialItem) {
             if (wheelInSimilar) {
+                if (item.id == "back_actions") {
+                    wheelInSimilar = false
+                    wheelIndex = 0
+                    return
+                }
                 val idx = item.id.removePrefix("sim_").toIntOrNull()
                 val target = idx?.let { similarWords.getOrNull(it) } ?: return
                 wheelInSimilar = false
@@ -388,6 +397,7 @@ class WordDetailScreen(
                 viewModel.loadWord(target)
             } else {
                 when (item.id) {
+                    "resume" -> wheelMenuOpen = false
                     "next" -> {
                         wheelMenuOpen = false
                         nextWord?.let { viewModel.loadWord(it) }
@@ -410,7 +420,6 @@ class WordDetailScreen(
                     }
                     "back" -> {
                         wheelMenuOpen = false
-                        wheelReaderActive = false
                         goBack()
                     }
                 }
@@ -449,24 +458,12 @@ class WordDetailScreen(
                 }
             },
             onDoubleClick = {
-                when {
-                    wheelInSimilar -> {
-                        wheelInSimilar = false
-                        wheelIndex = 0
-                    }
-                    wheelMenuOpen -> wheelMenuOpen = false
-                    wheelReaderActive -> goBack()
-                }
-            },
-            onTripleClick = {
-                if (wheelReaderActive || wheelMenuOpen) {
-                    wheelReaderActive = false
-                    wheelMenuOpen = false
-                    wheelInSimilar = false
-                } else {
-                    wheelReaderActive = true
-                    wheelMenuOpen = false
-                    wheelInSimilar = false
+                val nowActive = WheelModeSession.toggle()
+                wheelMenuOpen = false
+                wheelInSimilar = false
+                if (!nowActive) {
+                    glideJob?.cancel()
+                    glideJob = null
                 }
             },
         )
@@ -874,7 +871,7 @@ class WordDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "WHEEL · Turn: Scroll · Click: Actions · 2×: Back",
+                                    text = "WHEEL · Turn: Scroll · Click: Actions · 2×: Exit",
                                     style = LightThemeTokens.typography.detail.copy(
                                         fontSize = 14f.designVerticalPxToSp(),
                                         color = LightThemeTokens.colors.content.copy(alpha = 0.72f),
@@ -889,7 +886,7 @@ class WordDetailScreen(
                                     ),
                                     modifier = Modifier
                                         .padding(start = 10.dp)
-                                        .lightClickable { wheelReaderActive = false },
+                                        .lightClickable { WheelModeSession.set(false) },
                                 )
                             }
                         }
@@ -940,7 +937,7 @@ class WordDetailScreen(
                         },
                         onExit = {
                             wheelMenuOpen = false
-                            wheelReaderActive = false
+                            WheelModeSession.set(false)
                         },
                     )
                 }

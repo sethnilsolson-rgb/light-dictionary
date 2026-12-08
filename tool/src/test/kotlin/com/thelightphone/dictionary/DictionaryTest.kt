@@ -164,11 +164,10 @@ class DictionaryTest {
     }
 
     @Test
-    fun testWheelTripleClickClassifierAndSmoothEngine() {
+    fun testWheelDoubleClickClassifierAndSmoothEngine() {
         val classifier = com.thelightphone.dictionary.ui.WheelMultiClickClassifier()
         assertTrue(classifier.onPress(1000L) is com.thelightphone.dictionary.ui.WheelPressDecision.ScheduleSingle)
-        assertTrue(classifier.onPress(1140L) is com.thelightphone.dictionary.ui.WheelPressDecision.ScheduleDouble)
-        assertTrue(classifier.onPress(1260L) is com.thelightphone.dictionary.ui.WheelPressDecision.TriggerTripleNow)
+        assertTrue(classifier.onPress(1180L) is com.thelightphone.dictionary.ui.WheelPressDecision.TriggerDoubleNow)
 
         val engine = com.thelightphone.dictionary.ui.SmoothWheelScrollEngine()
         assertTrue(engine.onPulse(1, 2000L, 0f, 1000f, 32f, isGliding = false))
