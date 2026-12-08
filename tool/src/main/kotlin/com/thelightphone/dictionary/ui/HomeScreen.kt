@@ -1,5 +1,7 @@
 package com.thelightphone.dictionary.ui
 
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -188,9 +190,15 @@ class HomeScreen(
             if (result is LightTextEditResult.Submitted) {
                 val query = result.text.trim()
                 if (query.isNotBlank()) {
-                    navigateTo(screenFactory = { act ->
-                        WordDetailScreen(act, query, repository)
-                    })
+                    // Defer navigation to the next main-looper turn so upstream Light SDK's
+                    // TextEditorScreen.finish() completes goBack() before we push WordDetailScreen.
+                    // Without this, cloud-built Tool Store APKs (which compile against unpatched
+                    // upstream SDK) pop WordDetailScreen instead of the keyboard screen.
+                    Handler(Looper.getMainLooper()).post {
+                        navigateTo(screenFactory = { act ->
+                            WordDetailScreen(act, query, repository)
+                        })
+                    }
                 }
             }
         }
@@ -330,23 +338,7 @@ class HomeScreen(
                                 label = "",
                                 value = "",
                                 placeholder = "Search a word...",
-                                onClick = {
-                                    editText(
-                                        title = "Search Word",
-                                        text = "",
-                                        singleLine = true,
-                                        submitIcon = LightIcons.SEARCH,
-                                    ) { result ->
-                                        if (result is LightTextEditResult.Submitted) {
-                                            val query = result.text.trim()
-                                            if (query.isNotBlank()) {
-                                                navigateTo(screenFactory = { act ->
-                                                    WordDetailScreen(act, query, repository)
-                                                })
-                                            }
-                                        }
-                                    }
-                                },
+                                onClick = { openSearchKeyboard() },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

@@ -529,59 +529,65 @@ class WordDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 1.5f.gridUnitsAsDp())
+                                .padding(start = 1.5f.gridUnitsAsDp())
                         ) {
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 0.5f.gridUnitsAsDp())
+                            ) {
+                                Spacer(modifier = Modifier.height(16.dp))
 
-                            LightText(
-                                text = "No definition found for \"$currentWord\".",
-                                variant = LightTextVariant.Heading
-                            )
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            if (suggestions.isNotEmpty()) {
                                 LightText(
-                                    text = "DID YOU MEAN?",
-                                    variant = LightTextVariant.Detail
+                                    text = "No definition found for \"$currentWord\".",
+                                    variant = LightTextVariant.Heading
                                 )
 
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(12.dp))
 
-                                suggestions.forEach { suggestion ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .lightClickable { viewModel.loadWord(suggestion) }
-                                            .padding(vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                if (suggestions.isNotEmpty()) {
+                                    LightText(
+                                        text = "DID YOU MEAN?",
+                                        variant = LightTextVariant.Detail
+                                    )
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    suggestions.forEach { suggestion ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .lightClickable { viewModel.loadWord(suggestion) }
+                                                .padding(vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                LightText(
+                                                    text = suggestion,
+                                                    variant = LightTextVariant.Paragraph
+                                                )
+                                            }
                                             LightText(
-                                                text = suggestion,
-                                                variant = LightTextVariant.Paragraph
+                                                text = "→",
+                                                variant = LightTextVariant.Detail
                                             )
                                         }
-                                        LightText(
-                                            text = "→",
-                                            variant = LightTextVariant.Detail
+                                        Spacer(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(1.dp)
+                                                .background(LightThemeTokens.colors.content.copy(alpha = 0.2f))
                                         )
                                     }
-                                    Spacer(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(LightThemeTokens.colors.content.copy(alpha = 0.2f))
+                                } else {
+                                    LightText(
+                                        text = "Check spelling or search for another word.",
+                                        variant = LightTextVariant.Detail
                                     )
                                 }
-                            } else {
-                                LightText(
-                                    text = "Check spelling or search for another word.",
-                                    variant = LightTextVariant.Detail
-                                )
-                            }
 
-                            Spacer(modifier = Modifier.height(24.dp))
+                                Spacer(modifier = Modifier.height(24.dp))
+                            }
                         }
                     } else {
                         val wordEntry = entry!!
