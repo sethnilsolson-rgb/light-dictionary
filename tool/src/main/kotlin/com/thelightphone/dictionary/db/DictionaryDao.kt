@@ -55,12 +55,18 @@ interface DictionaryDao {
     @Query("SELECT word FROM cached_words ORDER BY word ASC")
     suspend fun getAllCachedWords(): List<String>
 
+    @Query("SELECT * FROM cached_words ORDER BY word ASC")
+    suspend fun getAllCachedWordEntities(): List<CachedWordEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCachedWord(word: CachedWordEntity)
 
     // Bookmarks
     @Query("SELECT * FROM bookmarked_words ORDER BY bookmarkedAt DESC")
     fun getAllBookmarks(): Flow<List<BookmarkWordEntity>>
+
+    @Query("SELECT * FROM bookmarked_words ORDER BY bookmarkedAt DESC")
+    suspend fun getAllBookmarksSync(): List<BookmarkWordEntity>
 
     @Query("SELECT COUNT(*) FROM bookmarked_words")
     fun getBookmarkCount(): Flow<Int>
@@ -83,6 +89,9 @@ interface DictionaryDao {
     // Recent Searches
     @Query("SELECT * FROM recent_searches ORDER BY searchedAt DESC LIMIT 20")
     fun getRecentSearches(): Flow<List<RecentSearchEntity>>
+
+    @Query("SELECT * FROM recent_searches ORDER BY searchedAt DESC LIMIT 50")
+    suspend fun getAllRecentSearchesSync(): List<RecentSearchEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRecentSearch(search: RecentSearchEntity)

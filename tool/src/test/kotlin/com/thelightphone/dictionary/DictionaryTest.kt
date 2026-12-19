@@ -173,4 +173,120 @@ class DictionaryTest {
         assertTrue(engine.onPulse(1, 2000L, 0f, 1000f, 32f, isGliding = false))
         assertTrue(engine.targetPx > 0f)
     }
+
+    @Test
+    fun testDashboardManifestAndBackupRoundTripAndWordListParser() {
+        val manifest = com.thelightphone.sample.ToolEntryPoint.getToolManagerManifest()
+        assertEquals("Dictionary", manifest.title)
+        assertEquals(3, manifest.roots.size)
+
+        val backupNode = manifest.roots[0] as com.thelightphone.toolmanager.ClientLeafNode
+        assertTrue(backupNode.canBeBackedUp)
+        val backupSpec = backupNode.spec as com.thelightphone.toolmanager.FileBrowserSpec
+        assertEquals("dictionary_backup", backupSpec.path)
+        assertTrue(backupSpec.headerText?.isNotBlank() == true)
+
+        val importNode = manifest.roots[1] as com.thelightphone.toolmanager.ClientLeafNode
+        assertFalse(importNode.canBeBackedUp)
+        val importSpec = importNode.spec as com.thelightphone.toolmanager.FileBrowserSpec
+        assertEquals("import", importSpec.path)
+        assertTrue(importSpec.headerText?.isNotBlank() == true)
+
+        val exportNode = manifest.roots[2] as com.thelightphone.toolmanager.ClientLeafNode
+        val exportSpec = exportNode.spec as com.thelightphone.toolmanager.JobSpec
+        assertEquals(com.thelightphone.sample.DICTIONARY_EXPORT_JOB_KEY, exportSpec.path)
+        assertTrue(exportSpec.headerText?.isNotBlank() == true)
+
+        val dto = com.thelightphone.dictionary.data.DictionaryBackupDto(
+            exportedAtEpochMs = 12345L,
+            bookmarks = listOf(
+                com.thelightphone.dictionary.data.DictionaryBookmarkBackupDto(
+                    word = "epiphany",
+                    snippet = "A moment of sudden revelation.",
+                    partOfSpeech = "noun",
+                    bookmarkedAt = 1000L,
+                ),
+                com.thelightphone.dictionary.data.DictionaryBookmarkBackupDto(
+                    word = "serendipity",
+                    snippet = "Fortunate discovery by chance.",
+                    partOfSpeech = "noun",
+                    bookmarkedAt = 2000L,
+                ),
+            ),
+            recentSearches = listOf(
+                com.thelightphone.dictionary.data.DictionaryRecentBackupDto("quixotic", 3000L),
+            ),
+        )
+
+        val encoded = com.thelightphone.dictionary.data.DictionaryBackup.encodeBackupJson(dto)
+        val decoded = com.thelightphone.dictionary.data.DictionaryBackup.decodeBackupJson(encoded)
+        assertNotNull(decoded)
+        assertEquals(2, decoded.bookmarks.size)
+        assertEquals("quixotic", decoded.recentSearches.single().word)
+
+        val md = com.thelightphone.dictionary.data.DictionaryBackup.formatSavedWordsMarkdown(dto)
+        assertTrue(md.contains("**epiphany**"))
+        assertTrue(md.contains("**serendipity**"))
+
+        // Plain word-list parser handles markdown exports, bullet lists, and plain text
+        val parsedFromMd = com.thelightphone.dictionary.data.DictionaryBackup.parsePlainWordList(md)
+        assertTrue("epiphany" in parsedFromMd)
+        assertTrue("serendipity" in parsedFromMd)
+        assertTrue("quixotic" in parsedFromMd)
+
+        val parsedFromTxt = com.thelightphone.dictionary.data.DictionaryBackup.parsePlainWordList(
+            """
+            # GRE Study List
+            - ubiquitous: present everywhere
+            * ephemeral
+            Perspicacious, having a ready insight
+            ephemeral
+            """.trimIndent()
+        )
+        assertEquals(listOf("ubiquitous", "ephemeral", "perspicacious"), parsedFromTxt)
+
+        val zipBytes = com.thelightphone.dictionary.data.DictionaryBackup.exportZipBytes(dto)
+        val entries = mutableSetOf<String>()
+        java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entries += entry.name
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue("README.txt" in entries)
+        assertTrue(com.thelightphone.dictionary.data.DictionaryBackup.BACKUP_JSON_NAME in entries)
+        assertTrue(com.thelightphone.dictionary.data.DictionaryBackup.BACKUP_MD_NAME in entries)
+
+        val tmpDir = java.nio.file.Files.createTempDirectory("dict-backup-test").toFile()
+        try {
+            assertFalse(com.thelightphone.dictionary.data.DictionaryBackup.hasExternalMirrorUpdate(tmpDir))
+            val mirrorFile = File(
+                com.thelightphone.dictionary.data.DictionaryBackup.backupDir(tmpDir),
+                com.thelightphone.dictionary.data.DictionaryBackup.BACKUP_JSON_NAME,
+            )
+            mirrorFile.writeText(encoded)
+            assertTrue(com.thelightphone.dictionary.data.DictionaryBackup.hasExternalMirrorUpdate(tmpDir))
+
+            com.thelightphone.dictionary.data.DictionaryBackup.mirrorMetaFile(tmpDir)
+                .writeText(com.thelightphone.dictionary.data.DictionaryBackup.sha256Hex(mirrorFile.readBytes()))
+            assertFalse(com.thelightphone.dictionary.data.DictionaryBackup.hasExternalMirrorUpdate(tmpDir))
+
+            mirrorFile.writeText("$encoded\n")
+            assertTrue(com.thelightphone.dictionary.data.DictionaryBackup.hasExternalMirrorUpdate(tmpDir))
+
+            val exportDir = File(
+                com.thelightphone.dictionary.data.DictionaryBackup.sharedRoot(tmpDir),
+                com.thelightphone.sample.DICTIONARY_EXPORT_JOB_KEY,
+            ).apply { mkdirs() }
+            val oldZip = File(exportDir, "Dictionary-Backup-2026-01-01.zip").apply { writeBytes(zipBytes) }
+            com.thelightphone.dictionary.data.DictionaryBackup.cleanOldExportZips(
+                tmpDir,
+                com.thelightphone.sample.DICTIONARY_EXPORT_JOB_KEY,
+            )
+            assertFalse(oldZip.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

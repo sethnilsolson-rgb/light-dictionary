@@ -4,22 +4,42 @@ import com.thelightphone.dictionary.db.BookmarkWordEntity
 import com.thelightphone.dictionary.db.CachedWordEntity
 import com.thelightphone.dictionary.db.DictionaryDatabase
 import com.thelightphone.dictionary.db.RecentSearchEntity
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 class DictionaryRepository(
     private val database: DictionaryDatabase,
+    @Volatile private var filesDir: File? = null,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+    }
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun attachFilesDir(dir: File?) {
+        if (dir != null) filesDir = dir
+    }
+
+    fun filesDirOrNull(): File? = filesDir
+
+    fun syncBackupMirrorAsync() {
+        if (filesDir == null) return
+        ioScope.launch {
+            runCatching { DictionaryBackup.syncSharedBackupMirror(this@DictionaryRepository) }
+        }
     }
 
     val bookmarks: Flow<List<BookmarkWordEntity>> = database.dictionaryDao().getAllBookmarks()
@@ -46,11 +66,15 @@ class DictionaryRepository(
                     )
                 )
             }
+            syncBackupMirrorAsync()
         }
     }
 
     suspend fun deleteBookmark(bookmark: BookmarkWordEntity) {
-        runCatching { database.dictionaryDao().deleteBookmark(bookmark) }
+        runCatching {
+            database.dictionaryDao().deleteBookmark(bookmark)
+            syncBackupMirrorAsync()
+        }
     }
 
     suspend fun recordRecentSearch(word: String) {
@@ -59,16 +83,23 @@ class DictionaryRepository(
             database.dictionaryDao().insertRecentSearch(
                 RecentSearchEntity(word = word.trim().lowercase())
             )
+            syncBackupMirrorAsync()
         }
     }
 
     suspend fun deleteRecentSearch(word: String) {
         if (word.isBlank()) return
-        runCatching { database.dictionaryDao().deleteRecentSearch(word.trim().lowercase()) }
+        runCatching {
+            database.dictionaryDao().deleteRecentSearch(word.trim().lowercase())
+            syncBackupMirrorAsync()
+        }
     }
 
     suspend fun clearRecentSearches() {
-        runCatching { database.dictionaryDao().clearRecentSearches() }
+        runCatching {
+            database.dictionaryDao().clearRecentSearches()
+            syncBackupMirrorAsync()
+        }
     }
 
     /**
@@ -467,17 +498,221 @@ class DictionaryRepository(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Light Phone Dashboard / Cloud Backup Export, Deduplicated Restore & Word Lists
+    // -------------------------------------------------------------------------
+
+    suspend fun exportBackupSnapshotSync(): DictionaryBackupDto = withContext(Dispatchers.IO) {
+        val dao = database.dictionaryDao()
+        val bookmarks = dao.getAllBookmarksSync().map {
+            DictionaryBookmarkBackupDto(
+                word = it.word,
+                snippet = it.snippet,
+                partOfSpeech = it.partOfSpeech,
+                bookmarkedAt = it.bookmarkedAt,
+            )
+        }
+        val recents = dao.getAllRecentSearchesSync().map {
+            DictionaryRecentBackupDto(
+                word = it.word,
+                searchedAt = it.searchedAt,
+            )
+        }
+        val cached = dao.getAllCachedWordEntities().map {
+            DictionaryCachedWordBackupDto(
+                word = it.word,
+                phonetic = it.phonetic,
+                origin = it.origin,
+                meaningsJson = it.meaningsJson,
+                cachedAt = it.cachedAt,
+            )
+        }
+        DictionaryBackupDto(
+            formatVersion = 1,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            bookmarks = bookmarks,
+            recentSearches = recents,
+            cachedWords = cached,
+        )
+    }
+
+    suspend fun importBackupDto(dto: DictionaryBackupDto): DictionaryBackupImportResult =
+        withContext(Dispatchers.IO) {
+            val dao = database.dictionaryDao()
+            val existingBookmarks = dao.getAllBookmarksSync().associateBy { it.word.lowercase() }
+            val existingRecents = dao.getAllRecentSearchesSync().associateBy { it.word.lowercase() }
+            val existingCached = dao.getAllCachedWordEntities().associateBy { it.word.lowercase() }
+
+            var bookmarksAdded = 0
+            var recentsAdded = 0
+            var cachedAdded = 0
+
+            for (bm in dto.bookmarks) {
+                val w = bm.word.trim().lowercase()
+                if (w.isBlank()) continue
+                val existing = existingBookmarks[w]
+                if (existing == null || (existing.snippet.isBlank() && bm.snippet.isNotBlank())) {
+                    dao.insertBookmark(
+                        BookmarkWordEntity(
+                            word = w,
+                            snippet = bm.snippet.ifBlank { existing?.snippet.orEmpty() },
+                            partOfSpeech = bm.partOfSpeech.ifBlank { existing?.partOfSpeech.orEmpty() },
+                            bookmarkedAt = bm.bookmarkedAt,
+                        )
+                    )
+                    if (existing == null) bookmarksAdded++
+                }
+            }
+
+            for (recent in dto.recentSearches) {
+                val w = recent.word.trim().lowercase()
+                if (w.isBlank()) continue
+                if (!existingRecents.containsKey(w)) {
+                    dao.insertRecentSearch(
+                        RecentSearchEntity(
+                            word = w,
+                            searchedAt = recent.searchedAt,
+                        )
+                    )
+                    recentsAdded++
+                }
+            }
+
+            for (cached in dto.cachedWords) {
+                val w = cached.word.trim().lowercase()
+                if (w.isBlank() || cached.meaningsJson.isBlank()) continue
+                val existing = existingCached[w]
+                if (existing == null || cached.cachedAt > existing.cachedAt) {
+                    dao.insertCachedWord(
+                        CachedWordEntity(
+                            word = w,
+                            phonetic = cached.phonetic,
+                            origin = cached.origin,
+                            meaningsJson = cached.meaningsJson,
+                            cachedAt = cached.cachedAt,
+                        )
+                    )
+                    if (existing == null) cachedAdded++
+                }
+            }
+
+            DictionaryBackupImportResult(
+                bookmarksAdded = bookmarksAdded,
+                recentsAdded = recentsAdded,
+                cachedWordsAdded = cachedAdded,
+            )
+        }
+
+    /**
+     * Imports a plain list of words (from a `.txt`, `.md`, or `.csv` file uploaded via Light Phone
+     * Dashboard), resolving offline definitions automatically and skipping already-saved words.
+     */
+    suspend fun importPlainWordList(words: List<String>): DictionaryBackupImportResult =
+        withContext(Dispatchers.IO) {
+            val dao = database.dictionaryDao()
+            val existing = dao.getAllBookmarksSync().map { it.word.lowercase() }.toMutableSet()
+            var added = 0
+            val now = System.currentTimeMillis()
+
+            for ((idx, raw) in words.withIndex()) {
+                val normalized = raw.trim().lowercase()
+                if (normalized.isBlank() || normalized in existing) continue
+
+                var partOfSpeech = ""
+                var snippet = ""
+                BuiltInDictionary.find(normalized)?.let { entry ->
+                    partOfSpeech = entry.meanings.firstOrNull()?.partOfSpeech.orEmpty()
+                    snippet = entry.meanings.firstOrNull()?.definitions?.firstOrNull()?.definition.orEmpty()
+                }
+                if (snippet.isBlank()) {
+                    val offline = runCatching { dao.getOfflineWord(normalized) }.getOrNull()
+                    if (offline != null) {
+                        val parsed = WebsterParser.parse(offline.word, offline.definition)
+                        partOfSpeech = parsed.meanings.firstOrNull()?.partOfSpeech.orEmpty()
+                        snippet = parsed.meanings.firstOrNull()?.definitions?.firstOrNull()?.definition.orEmpty()
+                    }
+                }
+
+                dao.insertBookmark(
+                    BookmarkWordEntity(
+                        word = normalized,
+                        snippet = snippet,
+                        partOfSpeech = partOfSpeech,
+                        bookmarkedAt = now + idx,
+                    )
+                )
+                existing.add(normalized)
+                added++
+            }
+
+            DictionaryBackupImportResult(bookmarksAdded = added)
+        }
+
     companion object {
         const val DATABASE_NAME = "dictionary.db"
 
         @Volatile
         private var instance: DictionaryRepository? = null
 
+        fun peekInstance(): DictionaryRepository? = instance
+
+        fun openBundledLexiconStream(readAsset: (String) -> ByteArray): java.io.InputStream {
+            val parts = listOf(
+                "offline_dictionary_00.bin",
+                "offline_dictionary_01.bin",
+                "offline_dictionary_02.bin",
+                "offline_dictionary_03.bin",
+            )
+            return java.util.zip.GZIPInputStream(
+                object : java.io.InputStream() {
+                    private var partIndex = 0
+                    private var current: java.io.ByteArrayInputStream? = null
+
+                    private fun ensureCurrent(): java.io.ByteArrayInputStream? {
+                        while (true) {
+                            val stream = current
+                            if (stream != null && stream.available() > 0) return stream
+                            current = null
+                            if (partIndex >= parts.size) {
+                                return null
+                            }
+                            current = java.io.ByteArrayInputStream(
+                                readAsset(parts[partIndex++])
+                            )
+                        }
+                    }
+
+                    override fun read(): Int {
+                        val stream = ensureCurrent() ?: return -1
+                        return stream.read()
+                    }
+
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (len == 0) return 0
+                        val stream = ensureCurrent() ?: return -1
+                        return stream.read(b, off, len)
+                    }
+
+                    override fun close() {
+                        current = null
+                    }
+                }
+            )
+        }
+
         fun getInstance(
-            dbProvider: () -> DictionaryDatabase
+            filesDir: File? = null,
+            dbProvider: () -> DictionaryDatabase,
         ): DictionaryRepository {
-            return instance ?: synchronized(this) {
-                instance ?: DictionaryRepository(dbProvider()).also { instance = it }
+            val existing = instance
+            if (existing != null) {
+                existing.attachFilesDir(filesDir)
+                return existing
+            }
+            return synchronized(this) {
+                val created = instance ?: DictionaryRepository(dbProvider(), filesDir).also { instance = it }
+                created.attachFilesDir(filesDir)
+                created
             }
         }
 

@@ -24,9 +24,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
+import com.thelightphone.dictionary.data.DictionaryBackup
 import com.thelightphone.dictionary.data.DictionaryRepository
 import com.thelightphone.dictionary.db.DictionaryDatabase
 import com.thelightphone.dictionary.db.RecentSearchEntity
+import com.thelightphone.sample.ToolEntryPoint
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
@@ -84,6 +86,15 @@ class HomeScreenViewModel(
                     _bookmarkCount.value = count
                 }
         }
+        viewModelScope.launch {
+            runCatching { DictionaryBackup.syncWithDashboard(repository) }
+        }
+    }
+
+    fun onDashboardDataUpdated() {
+        viewModelScope.launch {
+            runCatching { DictionaryBackup.syncWithDashboard(repository) }
+        }
     }
 
     fun clearRecentSearches() {
@@ -105,53 +116,13 @@ class HomeScreen(
 ) : LightScreen<Unit, HomeScreenViewModel>(sealedActivity) {
 
     private val repository by lazy {
-        DictionaryRepository.getInstance {
+        DictionaryRepository.getInstance(filesDir = lightContext.filesDir) {
             lightContext.buildDatabase(
                 DictionaryDatabase::class.java,
-                DictionaryRepository.DATABASE_NAME
+                DictionaryRepository.DATABASE_NAME,
             ) {
                 createFromInputStream {
-                    val parts = listOf(
-                        "offline_dictionary_00.bin",
-                        "offline_dictionary_01.bin",
-                        "offline_dictionary_02.bin",
-                        "offline_dictionary_03.bin",
-                    )
-                    java.util.zip.GZIPInputStream(
-                        object : java.io.InputStream() {
-                            private var partIndex = 0
-                            private var current: java.io.ByteArrayInputStream? = null
-
-                            private fun ensureCurrent(): java.io.ByteArrayInputStream? {
-                                while (true) {
-                                    val stream = current
-                                    if (stream != null && stream.available() > 0) return stream
-                                    current = null
-                                    if (partIndex >= parts.size) {
-                                        return null
-                                    }
-                                    current = java.io.ByteArrayInputStream(
-                                        lightContext.readAsset(parts[partIndex++])
-                                    )
-                                }
-                            }
-
-                            override fun read(): Int {
-                                val stream = ensureCurrent() ?: return -1
-                                return stream.read()
-                            }
-
-                            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                                if (len == 0) return 0
-                                val stream = ensureCurrent() ?: return -1
-                                return stream.read(b, off, len)
-                            }
-
-                            override fun close() {
-                                current = null
-                            }
-                        }
-                    )
+                    DictionaryRepository.openBundledLexiconStream { lightContext.readAsset(it) }
                 }
                 fallbackToDestructiveMigration(true)
             }
@@ -209,6 +180,13 @@ class HomeScreen(
         val themeColors by LightThemeController.colors.collectAsState()
         val recentSearches by viewModel.recentSearches.collectAsState()
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
+        val usbUpdateCount by ToolEntryPoint.usbUpdateCount.collectAsState()
+
+        LaunchedEffect(usbUpdateCount) {
+            if (usbUpdateCount > 0L) {
+                viewModel.onDashboardDataUpdated()
+            }
+        }
 
         val wheelModeActive by WheelModeSession.active.collectAsState()
         var wheelInRecents by remember { mutableStateOf(false) }

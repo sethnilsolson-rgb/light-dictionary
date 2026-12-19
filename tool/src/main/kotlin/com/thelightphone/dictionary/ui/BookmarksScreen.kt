@@ -2,6 +2,7 @@ package com.thelightphone.dictionary.ui
 
 import android.view.KeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,8 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
+import com.thelightphone.dictionary.data.DictionaryBackup
+import com.thelightphone.dictionary.data.DictionaryBackupMirrorStatus
 import com.thelightphone.dictionary.data.DictionaryRepository
 import com.thelightphone.dictionary.db.BookmarkWordEntity
+import com.thelightphone.sample.ToolEntryPoint
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
@@ -45,6 +50,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class BookmarksViewModel(
     private val repository: DictionaryRepository,
@@ -52,6 +60,15 @@ class BookmarksViewModel(
 
     private val _bookmarks = MutableStateFlow<List<BookmarkWordEntity>>(emptyList())
     val bookmarks: StateFlow<List<BookmarkWordEntity>> = _bookmarks.asStateFlow()
+
+    private val _backupStatus = MutableStateFlow(DictionaryBackupMirrorStatus())
+    val backupStatus: StateFlow<DictionaryBackupMirrorStatus> = _backupStatus.asStateFlow()
+
+    private val _syncMessage = MutableStateFlow<String?>(null)
+    val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
     private var bookmarksJob: Job? = null
 
@@ -65,11 +82,47 @@ class BookmarksViewModel(
                     _bookmarks.value = list
                 }
         }
+        viewModelScope.launch {
+            syncDashboardBackupInternal(silent = true)
+        }
+    }
+
+    fun onDashboardDataUpdated() {
+        viewModelScope.launch {
+            syncDashboardBackupInternal(silent = true)
+        }
+    }
+
+    fun syncDashboardBackup() {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            syncDashboardBackupInternal(silent = false)
+        }
+    }
+
+    private suspend fun syncDashboardBackupInternal(silent: Boolean) {
+        _isSyncing.value = true
+        try {
+            val result = DictionaryBackup.syncWithDashboard(repository)
+            _backupStatus.value = DictionaryBackup.getMirrorStatus(repository)
+            if (result.hasChanges) {
+                _syncMessage.value = result.summaryText()
+            } else if (!silent) {
+                _syncMessage.value = "Synced to Light Phone Dashboard"
+            }
+        } catch (_: Exception) {
+            if (!silent) {
+                _syncMessage.value = "Dashboard sync failed"
+            }
+        } finally {
+            _isSyncing.value = false
+        }
     }
 
     fun removeBookmark(bookmark: BookmarkWordEntity) {
         viewModelScope.launch {
             runCatching { repository.deleteBookmark(bookmark) }
+            _backupStatus.value = DictionaryBackup.getMirrorStatus(repository)
         }
     }
 }
@@ -105,27 +158,50 @@ class BookmarksScreen(
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val bookmarks by viewModel.bookmarks.collectAsState()
+        val backupStatus by viewModel.backupStatus.collectAsState()
+        val syncMessage by viewModel.syncMessage.collectAsState()
+        val isSyncing by viewModel.isSyncing.collectAsState()
+        val usbUpdateCount by ToolEntryPoint.usbUpdateCount.collectAsState()
         val wheelModeActive by WheelModeSession.active.collectAsState()
         var wheelIndex by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(usbUpdateCount) {
+            if (usbUpdateCount > 0L) {
+                viewModel.onDashboardDataUpdated()
+            }
+        }
 
         LaunchedEffect(wheelModeActive) {
             wheelBridge.captureTurns = wheelModeActive
         }
 
-        val wheelItems = remember(bookmarks) {
+        val wheelItems = remember(bookmarks, backupStatus) {
             buildList {
                 add(WheelDialItem("back_home", "‹ Back to Dictionary", "Return to main menu"))
                 bookmarks.forEachIndexed { idx, bm ->
                     val sub = listOf(bm.partOfSpeech, bm.snippet).filter { it.isNotBlank() }.joinToString(" · ")
                     add(WheelDialItem("bm_$idx", bm.word, sub.ifBlank { null }, "→"))
                 }
+                add(
+                    WheelDialItem(
+                        "dashboard_sync",
+                        if (backupStatus.hasPendingImport) "Import from Dashboard" else "Sync Dashboard Backup",
+                        backupStatus.countsSummary(),
+                    ),
+                )
             }
         }
 
         fun activateWheel(item: WheelDialItem) {
-            if (item.id == "back_home") {
-                goBack()
-                return
+            when (item.id) {
+                "back_home" -> {
+                    goBack()
+                    return
+                }
+                "dashboard_sync" -> {
+                    viewModel.syncDashboardBackup()
+                    return
+                }
             }
             val idx = item.id.removePrefix("bm_").toIntOrNull()
             val bm = idx?.let { bookmarks.getOrNull(it) } ?: return
@@ -160,6 +236,18 @@ class BookmarksScreen(
             return
         }
 
+        val syncTimeLabel = remember(backupStatus.lastSyncedEpochMs) {
+            backupStatus.lastSyncedEpochMs?.let { ts ->
+                SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(ts))
+            }
+        }
+        val dashboardSubtitle = when {
+            isSyncing -> "Syncing saved words…"
+            backupStatus.hasPendingImport -> "Import ready · Tap to restore"
+            syncTimeLabel != null -> "${backupStatus.countsSummary()} · Synced $syncTimeLabel"
+            else -> "Auto-synced to LightOS Cloud & Dashboard"
+        }
+
         LightTheme(colors = themeColors) {
             Box(
                 modifier = Modifier
@@ -177,29 +265,29 @@ class BookmarksScreen(
                         modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp())
                     )
 
-                    if (bookmarks.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(2f.gridUnitsAsDp()),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    LightScrollView(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(start = 1.5f.gridUnitsAsDp())
+                    ) {
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        if (bookmarks.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 1.5f.gridUnitsAsDp(), top = 20.dp, bottom = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
                                 LightText("No saved words yet.", variant = LightTextVariant.Paragraph)
                                 Spacer(modifier = Modifier.height(6.dp))
-                                LightText("Tap the bookmark ribbon on any word to save it.", variant = LightTextVariant.Detail)
+                                LightText(
+                                    "Tap the bookmark ribbon on any word to save it, or upload a word list from Light Phone Dashboard.",
+                                    variant = LightTextVariant.Detail,
+                                )
                             }
-                        }
-                    } else {
-                        LightScrollView(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(start = 1.5f.gridUnitsAsDp())
-                        ) {
-                            Spacer(modifier = Modifier.height(6.dp))
-
+                        } else {
                             bookmarks.forEach { bookmark ->
                                 Row(
                                     modifier = Modifier
@@ -243,6 +331,63 @@ class BookmarksScreen(
                                             }
                                     )
                                 }
+                            }
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = LightThemeTokens.colors.content.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .padding(end = 1.5f.gridUnitsAsDp(), top = 12.dp, bottom = 10.dp),
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 1.5f.gridUnitsAsDp(), bottom = 20.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lightClickable { viewModel.syncDashboardBackup() }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    LightText(
+                                        text = "Light Phone Dashboard",
+                                        variant = LightTextVariant.Paragraph,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LightText(
+                                        text = dashboardSubtitle,
+                                        variant = LightTextVariant.Detail,
+                                    )
+                                }
+                                LightText(
+                                    text = when {
+                                        isSyncing -> "Syncing"
+                                        backupStatus.hasPendingImport -> "Import"
+                                        else -> "Sync"
+                                    },
+                                    variant = LightTextVariant.Detail,
+                                    modifier = Modifier.padding(start = 12.dp),
+                                )
+                            }
+
+                            if (!syncMessage.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LightText(
+                                    text = syncMessage.orEmpty(),
+                                    variant = LightTextVariant.Superfine,
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LightText(
+                                    text = "Auto-backed up to LightOS Cloud & Dashboard. Upload .zip, .json, or .txt word lists to import.",
+                                    variant = LightTextVariant.Superfine,
+                                )
                             }
                         }
                     }
