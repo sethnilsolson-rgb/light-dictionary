@@ -305,7 +305,7 @@ class TranslateScreen(
 
         val wheelItems = remember(sourceLang, targetLang, pairOfflineReady, activeResult, savedTranslations, unsavedRecents) {
             buildList {
-                add(WheelDialItem("input", "Type or Dictate…", "${sourceLang.displayName} → ${targetLang.displayName}"))
+                add(WheelDialItem("input", "Type to Translate…", "${sourceLang.displayName} → ${targetLang.displayName}"))
                 add(WheelDialItem("swap", "Swap Languages", "${sourceLang.shortCode} ⇄ ${targetLang.shortCode}"))
                 add(WheelDialItem("pick_src", "From: ${sourceLang.displayName}", "Choose source language", sourceLang.shortCode))
                 add(WheelDialItem("pick_tgt", "To: ${targetLang.displayName}", "Choose target language", targetLang.shortCode))
@@ -483,7 +483,7 @@ class TranslateScreen(
                             modifier = Modifier.padding(end = 1.5f.gridUnitsAsDp(), bottom = 10.dp),
                         )
 
-                        // Multi-line sentence input box — opens native LightOS keyboard (with built-in voice-to-text mic)
+                        // Multi-line sentence input box — opens text entry keyboard
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -499,7 +499,7 @@ class TranslateScreen(
                             contentAlignment = Alignment.TopStart,
                         ) {
                             LightText(
-                                text = "Type or dictate a word or sentence…",
+                                text = "Type a word or sentence…",
                                 variant = LightTextVariant.Detail,
                                 lighten = true,
                                 maxLines = 3,
