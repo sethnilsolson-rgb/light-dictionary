@@ -26,8 +26,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import com.thelightphone.dictionary.data.DictionaryBackup
 import com.thelightphone.dictionary.data.DictionaryRepository
+import com.thelightphone.dictionary.data.TranslateLanguage
+import com.thelightphone.dictionary.data.TranslateRepository
 import com.thelightphone.dictionary.db.DictionaryDatabase
 import com.thelightphone.dictionary.db.RecentSearchEntity
+import com.thelightphone.dictionary.db.TranslateDatabase
 import com.thelightphone.sample.ToolEntryPoint
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
@@ -57,6 +60,7 @@ import kotlinx.coroutines.launch
 
 class HomeScreenViewModel(
     private val repository: DictionaryRepository,
+    private val translateRepository: TranslateRepository,
 ) : LightViewModel<Unit>() {
 
     private val _recentSearches = MutableStateFlow<List<RecentSearchEntity>>(emptyList())
@@ -64,6 +68,10 @@ class HomeScreenViewModel(
 
     private val _bookmarkCount = MutableStateFlow(0)
     val bookmarkCount: StateFlow<Int> = _bookmarkCount.asStateFlow()
+
+    val sourceLang = translateRepository.sourceLang
+    val targetLang = translateRepository.targetLang
+    val packStatuses = translateRepository.packStatuses
 
     private var recentJob: Job? = null
     private var bookmarkJob: Job? = null
@@ -88,6 +96,9 @@ class HomeScreenViewModel(
         }
         viewModelScope.launch {
             runCatching { DictionaryBackup.syncWithDashboard(repository) }
+        }
+        viewModelScope.launch {
+            runCatching { translateRepository.refreshPackStatuses() }
         }
     }
 
@@ -129,6 +140,17 @@ class HomeScreen(
         }
     }
 
+    private val translateRepository by lazy {
+        TranslateRepository.getInstance(filesDir = lightContext.filesDir) {
+            lightContext.buildDatabase(
+                TranslateDatabase::class.java,
+                TranslateRepository.DATABASE_NAME,
+            ) {
+                fallbackToDestructiveMigration(true)
+            }
+        }
+    }
+
     private val wheelBridge = WheelHardwareBridge()
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -149,7 +171,7 @@ class HomeScreen(
     override val viewModelClass: Class<HomeScreenViewModel>
         get() = HomeScreenViewModel::class.java
 
-    override fun createViewModel() = HomeScreenViewModel(repository)
+    override fun createViewModel() = HomeScreenViewModel(repository, translateRepository)
 
     private fun openSearchKeyboard() {
         editText(
@@ -180,7 +202,21 @@ class HomeScreen(
         val themeColors by LightThemeController.colors.collectAsState()
         val recentSearches by viewModel.recentSearches.collectAsState()
         val bookmarkCount by viewModel.bookmarkCount.collectAsState()
+        val sourceLang by viewModel.sourceLang.collectAsState()
+        val targetLang by viewModel.targetLang.collectAsState()
+        val packStatuses by viewModel.packStatuses.collectAsState()
         val usbUpdateCount by ToolEntryPoint.usbUpdateCount.collectAsState()
+
+        val translateSubtitle = remember(sourceLang, targetLang, packStatuses) {
+            val foreign = when {
+                sourceLang == TranslateLanguage.ENGLISH && targetLang.hasOfflinePack -> targetLang
+                targetLang == TranslateLanguage.ENGLISH && sourceLang.hasOfflinePack -> sourceLang
+                else -> null
+            }
+            val offlineReady = foreign != null && packStatuses[foreign.code]?.isInstalled == true
+            val suffix = if (offlineReady) "Offline words ready" else "Words & sentences"
+            "${sourceLang.shortCode} ⇄ ${targetLang.shortCode} · $suffix"
+        }
 
         LaunchedEffect(usbUpdateCount) {
             if (usbUpdateCount > 0L) {
@@ -196,10 +232,18 @@ class HomeScreen(
             wheelBridge.captureTurns = wheelModeActive
         }
 
-        val homeWheelItems = remember(bookmarkCount, recentSearches) {
+        val homeWheelItems = remember(bookmarkCount, recentSearches, translateSubtitle, sourceLang, targetLang) {
             buildList {
                 add(WheelDialItem("search", "Search Word…", "Look up any word"))
                 add(WheelDialItem("browse", "Browse Words (A–Z)", "Rotary alphabetical index"))
+                add(
+                    WheelDialItem(
+                        "translate",
+                        "Translate & Languages",
+                        translateSubtitle,
+                        "${sourceLang.shortCode}⇄${targetLang.shortCode}",
+                    ),
+                )
                 add(
                     WheelDialItem(
                         "saved",
@@ -248,6 +292,9 @@ class HomeScreen(
                 when (item.id) {
                     "search" -> openSearchKeyboard()
                     "browse" -> navigateTo(screenFactory = { act -> BrowseScreen(act, repository) })
+                    "translate" -> navigateTo(screenFactory = { act ->
+                        TranslateScreen(act, repository, translateRepository)
+                    })
                     "saved" -> navigateTo(screenFactory = { act -> BookmarksScreen(act, repository) })
                     "recent" -> {
                         wheelInRecents = true
@@ -321,101 +368,121 @@ class HomeScreen(
                             )
                         }
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                            // Navigation Actions
-                            Column(
+                        // Navigation Actions
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 1.5f.gridUnitsAsDp())
+                        ) {
+                            // Browse A-Z button
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = 1.5f.gridUnitsAsDp())
+                                    .lightClickable {
+                                        navigateTo(screenFactory = { act ->
+                                            BrowseScreen(act, repository)
+                                        })
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Browse A-Z button
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .lightClickable {
-                                            navigateTo(screenFactory = { act ->
-                                                BrowseScreen(act, repository)
-                                            })
-                                        }
-                                        .padding(vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        LightText("Browse Words (A–Z)", variant = LightTextVariant.Paragraph)
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        LightText("Alphabetical index from A to Z", variant = LightTextVariant.Detail)
-                                    }
-                                    LightText("→", variant = LightTextVariant.Detail)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    LightText("Browse Words (A–Z)", variant = LightTextVariant.Paragraph)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LightText("Alphabetical index from A to Z", variant = LightTextVariant.Detail)
                                 }
-
-                                // Saved words button
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .lightClickable {
-                                            navigateTo(screenFactory = { act ->
-                                                BookmarksScreen(act, repository)
-                                            })
-                                        }
-                                        .padding(vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        LightText("Saved Words", variant = LightTextVariant.Paragraph)
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        val sub = if (bookmarkCount == 1) "1 word saved" else "$bookmarkCount words saved"
-                                        LightText(sub, variant = LightTextVariant.Detail)
-                                    }
-                                    LightText("→", variant = LightTextVariant.Detail)
-                                }
+                                LightText("→", variant = LightTextVariant.Detail)
                             }
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            // Translate & Dual-Language Dictionaries
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lightClickable {
+                                        navigateTo(screenFactory = { act ->
+                                            TranslateScreen(act, repository, translateRepository)
+                                        })
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    LightText("Translate & Languages", variant = LightTextVariant.Paragraph)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LightText(translateSubtitle, variant = LightTextVariant.Detail)
+                                }
+                                LightText("→", variant = LightTextVariant.Detail)
+                            }
 
-                            // Recent Lookups
-                            if (recentSearches.isNotEmpty()) {
+                            // Saved words button
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lightClickable {
+                                        navigateTo(screenFactory = { act ->
+                                            BookmarksScreen(act, repository)
+                                        })
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    LightText("Saved Words", variant = LightTextVariant.Paragraph)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    val sub = if (bookmarkCount == 1) "1 word saved" else "$bookmarkCount words saved"
+                                    LightText(sub, variant = LightTextVariant.Detail)
+                                }
+                                LightText("→", variant = LightTextVariant.Detail)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Recent Lookups
+                        if (recentSearches.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 1.5f.gridUnitsAsDp()),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LightText("RECENT", variant = LightTextVariant.Detail)
+                                Spacer(modifier = Modifier.weight(1f))
+                                LightText(
+                                    text = "Clear",
+                                    variant = LightTextVariant.Detail,
+                                    modifier = Modifier.lightClickable {
+                                        viewModel.clearRecentSearches()
+                                    }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            recentSearches.forEach { search ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(end = 1.5f.gridUnitsAsDp()),
+                                        .padding(end = 1.5f.gridUnitsAsDp())
+                                        .lightClickable {
+                                            navigateTo(screenFactory = { act ->
+                                                WordDetailScreen(act, search.word, repository)
+                                            })
+                                        }
+                                        .padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    LightText("RECENT", variant = LightTextVariant.Detail)
-                                    Spacer(modifier = Modifier.weight(1f))
                                     LightText(
-                                        text = "Clear",
-                                        variant = LightTextVariant.Detail,
-                                        modifier = Modifier.lightClickable {
-                                            viewModel.clearRecentSearches()
-                                        }
+                                        text = search.word,
+                                        variant = LightTextVariant.Paragraph,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                recentSearches.forEach { search ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(end = 1.5f.gridUnitsAsDp())
-                                            .lightClickable {
-                                                navigateTo(screenFactory = { act ->
-                                                    WordDetailScreen(act, search.word, repository)
-                                                })
-                                            }
-                                            .padding(vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        LightText(
-                                            text = search.word,
-                                            variant = LightTextVariant.Paragraph,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        LightText(
-                                            text = "→",
-                                            variant = LightTextVariant.Detail
-                                        )
+                                    LightText(
+                                        text = "→",
+                                        variant = LightTextVariant.Detail
+                                    )
                                 }
                             }
                         }
