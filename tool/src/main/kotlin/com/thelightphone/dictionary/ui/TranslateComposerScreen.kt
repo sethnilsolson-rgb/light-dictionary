@@ -331,7 +331,7 @@ private fun TranslateFullBoxComposer(
         }
     }
 
-    val bodyStyle = scaledComposerStyle(LightThemeTokens.typography.detail, content)
+    val bodyStyle = scaledComposerStyle(LightThemeTokens.typography.paragraph, content)
     val edgePad = 12.dp
 
     Column(
