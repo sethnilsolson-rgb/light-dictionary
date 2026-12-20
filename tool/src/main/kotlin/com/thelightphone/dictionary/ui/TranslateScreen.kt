@@ -1,9 +1,11 @@
 package com.thelightphone.dictionary.ui
 
+import android.content.ActivityNotFoundException
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +14,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +35,12 @@ import com.thelightphone.dictionary.data.TranslateRepository
 import com.thelightphone.dictionary.data.TranslationResult
 import com.thelightphone.dictionary.data.TranslationService
 import com.thelightphone.dictionary.db.TranslationHistoryEntity
+import com.thelightphone.lp3Keyboard.textentry.TextEntryAction
+import com.thelightphone.lp3Keyboard.textentry.TextEntryIcon
+import com.thelightphone.lp3Keyboard.textentry.TextEntryMode
+import com.thelightphone.lp3Keyboard.textentry.TextEntryPosition
+import com.thelightphone.lp3Keyboard.textentry.TextEntryProtocol
+import com.thelightphone.lp3Keyboard.textentry.TextEntryRequest
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
@@ -40,7 +50,6 @@ import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
-import com.thelightphone.sdk.ui.LightTextField
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
@@ -202,11 +211,53 @@ class TranslateScreen(
     private fun openTranslateInput(initialText: String = "") {
         val src = viewModel.sourceLang.value
         val tgt = viewModel.targetLang.value
+        val title = "Translate (${src.shortCode} → ${tgt.shortCode})"
+        if (lightContext.textEntry.isKeyboardAvailable != false) {
+            val request = TextEntryRequest(
+                title = title,
+                mode = TextEntryMode.Multi,
+                actions = listOf(
+                    TextEntryAction(
+                        TextEntryProtocol.ACTION_ID_CANCEL,
+                        TextEntryPosition.TopLeft,
+                        TextEntryAction.Content.Icon(TextEntryIcon.Back),
+                        "Back",
+                    ),
+                    TextEntryAction(
+                        "done",
+                        TextEntryPosition.BottomCenter,
+                        TextEntryAction.Content.Text("Done"),
+                        "Done",
+                    ),
+                ),
+                returnActionId = null,
+                options = mapOf(TextEntryProtocol.OPTION_AUTO_CAPITALIZE to "true"),
+            )
+            viewModel.viewModelScope.launch {
+                try {
+                    val result = lightContext.textEntry.enterText(initialText, request)
+                    if (result != null && result.actionId == "done") {
+                        val query = result.text.trim()
+                        if (query.isNotBlank()) {
+                            viewModel.translate(query)
+                        }
+                    }
+                } catch (_: ActivityNotFoundException) {
+                    openFallbackTranslateInput(title, initialText)
+                }
+            }
+            return
+        }
+        openFallbackTranslateInput(title, initialText)
+    }
+
+    private fun openFallbackTranslateInput(title: String, initialText: String) {
         editText(
-            title = "Translate (${src.shortCode} → ${tgt.shortCode})",
+            title = title,
             text = initialText,
             singleLine = false,
-            submitIcon = LightIcons.ACCEPT,
+            autoCapitalize = true,
+            submitLabel = "Done",
         ) { result ->
             if (result is LightTextEditResult.Submitted) {
                 val query = result.text.trim()
@@ -432,18 +483,26 @@ class TranslateScreen(
                             modifier = Modifier.padding(end = 1.5f.gridUnitsAsDp(), bottom = 10.dp),
                         )
 
-                        // Input launcher — opens native LightOS keyboard (with built-in voice-to-text mic!)
+                        // Multi-line sentence input box — opens native LightOS keyboard (with built-in voice-to-text mic)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(end = 1.5f.gridUnitsAsDp())
+                                .heightIn(min = 76.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = LightThemeTokens.colors.content.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .lightClickable { openTranslateInput() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.TopStart,
                         ) {
-                            LightTextField(
-                                label = "",
-                                value = "",
-                                placeholder = "Type or dictate to translate...",
-                                onClick = { openTranslateInput() },
-                                modifier = Modifier.fillMaxWidth(),
+                            LightText(
+                                text = "Type or dictate a word or sentence…",
+                                variant = LightTextVariant.Detail,
+                                lighten = true,
+                                maxLines = 3,
                             )
                         }
 
