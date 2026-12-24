@@ -65,6 +65,7 @@ import com.thelightphone.sdk.ui.designVerticalPxToSp
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.keyboard.LightEmbeddedLp3Keyboard
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -82,9 +83,27 @@ class TranslateComposerScreen(
     private val initialText: String = "",
 ) : SimpleLightScreen<String?>(sealedActivity) {
 
+    private val isForegroundFlow = MutableStateFlow(true)
+
+    override fun willShow() {
+        super.willShow()
+        isForegroundFlow.value = true
+    }
+
+    override fun willHide() {
+        isForegroundFlow.value = false
+        super.willHide()
+    }
+
+    override fun onAppPause() {
+        isForegroundFlow.value = false
+        super.onAppPause()
+    }
+
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val isForeground by isForegroundFlow.collectAsState()
         val state = rememberTextFieldState(initialText)
         val keyboardOptions = rememberKeyboardOptions()
 
@@ -94,6 +113,7 @@ class TranslateComposerScreen(
                 state = state,
                 keyboardOptionsFlow = keyboardOptions,
                 vibrator = sealedActivity.vibrator,
+                isForeground = isForeground,
                 onDone = { submitted -> goBack(submitted) },
                 onBack = { goBack(null) },
             )
@@ -287,6 +307,7 @@ private fun TranslateFullBoxComposer(
     state: TextFieldState,
     keyboardOptionsFlow: StateFlow<KeyboardOptions>,
     vibrator: LightVibrator,
+    isForeground: Boolean,
     onDone: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -309,7 +330,11 @@ private fun TranslateFullBoxComposer(
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var cursorVisible by remember { mutableStateOf(true) }
 
-    LaunchedEffect(textStr, cursorIndex) {
+    LaunchedEffect(textStr, cursorIndex, isForeground) {
+        if (!isForeground) {
+            cursorVisible = false
+            return@LaunchedEffect
+        }
         cursorVisible = true
         while (true) {
             delay(550L)
